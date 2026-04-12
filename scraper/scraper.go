@@ -37,6 +37,11 @@ var Sources = []FeedSource{
 		SiteURL: "https://sprites.dev/blog/",
 		Scrape:  scrapeSprites,
 	},
+	{
+		Name:    "Archil Blog",
+		SiteURL: "https://archil.com/blog/",
+		Scrape:  scrapeArchil,
+	},
 }
 
 func FetchPosts(src FeedSource) ([]Post, error) {
@@ -267,6 +272,155 @@ func parseSpritesArticle(article *html.Node) Post {
 	findAuthor(article)
 
 	return p
+}
+
+// --- Archil scraper ---
+// archil.com is a Next.js app that renders client-side. The blog data is
+// embedded in RSC (React Server Components) payload inside <script> tags.
+// We extract the structured data by scanning for the JSON patterns with
+// href:"/post/..." entries and their associated title, description, date, author.
+
+func scrapeArchil(body io.Reader) ([]Post, error) {
+	raw, err := io.ReadAll(body)
+	if err != nil {
+		return nil, err
+	}
+	// The RSC payload is inside JS strings with escaped quotes.
+	// Unescape \" to " so our string matching works uniformly.
+	src := strings.ReplaceAll(string(raw), `\"`, `"`)
+
+	var posts []Post
+	seen := map[string]bool{}
+
+	// Find all /post/ hrefs and extract surrounding context
+	const marker = `"href":"/post/`
+	searchSrc := src
+	for {
+		idx := strings.Index(searchSrc, marker)
+		if idx == -1 {
+			break
+		}
+		// Extract the href value
+		hrefStart := idx + len(`"href":"`)
+		hrefEnd := strings.Index(searchSrc[hrefStart:], `"`)
+		if hrefEnd == -1 {
+			searchSrc = searchSrc[idx+len(marker):]
+			continue
+		}
+		href := searchSrc[hrefStart : hrefStart+hrefEnd]
+
+		if seen[href] {
+			searchSrc = searchSrc[idx+len(marker):]
+			continue
+		}
+		seen[href] = true
+
+		// Get a chunk of text around this area to extract fields
+		absIdx := len(src) - len(searchSrc) + idx
+		chunkStart := absIdx
+		if chunkStart > 200 {
+			chunkStart = absIdx - 200
+		}
+		chunkEnd := absIdx + 2000
+		if chunkEnd > len(src) {
+			chunkEnd = len(src)
+		}
+		chunk := src[chunkStart:chunkEnd]
+
+		post := Post{
+			URL: "https://archil.com" + href,
+		}
+
+		// Extract children strings from the RSC JSON payload near this card.
+		post.Title = extractRSCChildText(chunk, `"h2"`)
+		post.Description = extractRSCChildText(chunk, `"p"`)
+
+		// Extract all span children values for date and author
+		spanValues := extractAllRSCSpanTexts(chunk)
+		for _, s := range spanValues {
+			if len(s) == 10 && s[4] == '-' && s[7] == '-' {
+				if d, err := time.Parse("2006-01-02", s); err == nil {
+					post.Date = d
+				}
+			}
+		}
+		// Author: find span text that isn't a date, category, bullet, or read time
+		for _, s := range spanValues {
+			if s != "" && s != "\u2022" &&
+				!strings.Contains(s, "min read") &&
+				!(len(s) == 10 && s[4] == '-' && s[7] == '-') &&
+				!isAllUpper(s) {
+				post.Author = s
+				break
+			}
+		}
+
+		if post.Title != "" {
+			posts = append(posts, post)
+		}
+
+		searchSrc = searchSrc[idx+len(marker):]
+	}
+
+	return posts, nil
+}
+
+// extractRSCChildText finds the "children" string value after a tag marker in RSC JSON.
+func extractRSCChildText(chunk, tag string) string {
+	idx := strings.Index(chunk, tag)
+	if idx == -1 {
+		return ""
+	}
+	rest := chunk[idx:]
+	cIdx := strings.Index(rest, `"children":"`)
+	if cIdx == -1 {
+		return ""
+	}
+	start := cIdx + len(`"children":"`)
+	end := strings.Index(rest[start:], `"`)
+	if end == -1 {
+		return ""
+	}
+	return rest[start : start+end]
+}
+
+// extractAllRSCSpanTexts finds all "span" elements' children text values.
+func extractAllRSCSpanTexts(chunk string) []string {
+	var results []string
+	remaining := chunk
+	for {
+		idx := strings.Index(remaining, `"span"`)
+		if idx == -1 {
+			break
+		}
+		rest := remaining[idx:]
+		cIdx := strings.Index(rest, `"children":"`)
+		if cIdx == -1 || cIdx > 200 {
+			remaining = remaining[idx+6:]
+			continue
+		}
+		start := cIdx + len(`"children":"`)
+		end := strings.Index(rest[start:], `"`)
+		if end == -1 {
+			remaining = remaining[idx+6:]
+			continue
+		}
+		results = append(results, rest[start:start+end])
+		remaining = remaining[idx+6:]
+	}
+	return results
+}
+
+func isAllUpper(s string) bool {
+	if len(s) > 20 {
+		return false
+	}
+	for _, r := range s {
+		if r >= 'a' && r <= 'z' {
+			return false
+		}
+	}
+	return true
 }
 
 // --- HTML helpers ---

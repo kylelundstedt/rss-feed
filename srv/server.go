@@ -38,6 +38,7 @@ func (s *Server) Serve(addr string) error {
 	mux.HandleFunc("GET /{$}", s.handleIndex)
 	mux.HandleFunc("GET /feed/motherduck", s.handleFeed(0))
 	mux.HandleFunc("GET /feed/sprites", s.handleFeed(1))
+	mux.HandleFunc("GET /feed/archil", s.handleFeed(2))
 	slog.Info("starting server", "addr", addr)
 	return http.ListenAndServe(addr, mux)
 }
@@ -151,6 +152,11 @@ const indexHTML = `<!DOCTYPE html>
   <div class="feed-card">
     <div class="feed-name">Sprites Blog <span class="rss-icon">RSS</span></div>
     <a class="feed-url" href="/feed/sprites">/feed/sprites</a>
+  </div>
+
+  <div class="feed-card">
+    <div class="feed-name">Archil Blog <span class="rss-icon">RSS</span></div>
+    <a class="feed-url" href="/feed/archil">/feed/archil</a>
   </div>
 
   <footer>Feeds are cached for 15 minutes. Data is scraped from the original blog pages.</footer>
