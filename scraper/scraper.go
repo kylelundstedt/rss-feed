@@ -44,6 +44,10 @@ var Sources = []FeedSource{
 	},
 }
 
+// maxResponseBytes limits how much data we'll read from an upstream site.
+// 10 MB is generous for any blog listing page.
+const maxResponseBytes = 10 << 20
+
 func FetchPosts(src FeedSource) ([]Post, error) {
 	client := &http.Client{Timeout: 30 * time.Second}
 	req, err := http.NewRequest("GET", src.SiteURL, nil)
@@ -59,7 +63,8 @@ func FetchPosts(src FeedSource) ([]Post, error) {
 	if resp.StatusCode != 200 {
 		return nil, fmt.Errorf("fetch %s: status %d", src.SiteURL, resp.StatusCode)
 	}
-	return src.Scrape(resp.Body)
+	limited := io.LimitReader(resp.Body, maxResponseBytes)
+	return src.Scrape(limited)
 }
 
 // --- MotherDuck scraper ---
