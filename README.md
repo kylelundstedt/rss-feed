@@ -1,57 +1,140 @@
-# Go Shelley Template
+# RSS Feed Service
 
-This is a starter template for building Go web applications on exe.dev. It demonstrates end-to-end usage including HTTP handlers, authentication, database integration, and deployment.
+A lightweight Go server that generates RSS feeds for blog sites that don't provide their own. It scrapes the blog listing pages, extracts post metadata, and serves standard RSS 2.0 XML.
 
-Use this as a foundation to build your own service.
+Running on an [exe.dev](https://exe.dev) VM.
 
-## Building and Running
+## Feeds
 
-Build with `make build`, then run `./srv`. The server listens on port 8000 by default.
+| Blog | Feed URL | Source |
+|------|----------|--------|
+| MotherDuck Blog | `/feed/motherduck` | https://motherduck.com/blog/ |
+| Sprites Blog | `/feed/sprites` | https://sprites.dev/blog/ |
+| Archil Blog | `/feed/archil` | https://archil.com/blog/ |
 
-## Running as a systemd service
+Full URLs: `https://rss-feed.exe.xyz:8000/feed/{name}`
 
-To run the server as a systemd service:
+## How it works
+
+1. When an RSS reader requests a feed, the server checks its in-memory cache (15-minute TTL)
+2. On cache miss, it fetches the blog's listing page via HTTP
+3. A site-specific scraper extracts post titles, URLs, descriptions, authors, and dates from the HTML
+4. The posts are rendered as RSS 2.0 XML using `gorilla/feeds` and cached
+
+There is no database. No background jobs. The server only fetches upstream when a reader asks and the cache is stale.
+
+## Scraper strategies
+
+Each blog site has different HTML structure, so each needs its own scraper:
+
+- **MotherDuck** — Server-rendered HTML, but `<a>` tags contain block elements (`<div>`, `<h2>`) which Go's `net/html` parser splits into sibling fragments per the HTML spec. The scraper groups fragments by `href` and collects title/description/date from siblings.
+- **Sprites** — Clean server-rendered HTML with `<article>` elements, `<h3>` titles, `<time>` elements, and `<span>` authors. Straightforward DOM traversal.
+- **Archil** — A Next.js client-rendered app. The HTML contains no visible blog content, but the React Server Components (RSC) payload is embedded in `<script>` tags as JSON. The scraper extracts post data by pattern-matching the RSC JSON for `"href":"/post/..."` entries and their nearby `"children"` values.
+
+## Adding a new feed
+
+### 1. Inspect the blog page
+
+Visit the blog in a browser and inspect the HTML structure. Key questions:
+- Is the content server-rendered (visible in `curl` output) or client-rendered (JavaScript-only)?
+- What elements contain post titles, URLs, dates, descriptions, and authors?
 
 ```bash
-# Install the service file
-sudo cp srv.service /etc/systemd/system/srv.service
-
-# Reload systemd and enable the service
-sudo systemctl daemon-reload
-sudo systemctl enable srv.service
-
-# Start the service
-sudo systemctl start srv
-
-# Check status
-systemctl status srv
-
-# View logs
-journalctl -u srv -f
+# Quick check: does curl see the blog posts?
+curl -sL https://example.com/blog/ | grep -o '<a[^>]*href[^>]*>' | head -20
 ```
 
-To restart after code changes:
+### 2. Write a scraper function
+
+Add a new scraper in `scraper/scraper.go`:
+
+```go
+func scrapeExample(body io.Reader) ([]Post, error) {
+    doc, err := html.Parse(body)
+    if err != nil {
+        return nil, err
+    }
+    // Walk the DOM tree, extract posts...
+    var posts []Post
+    // ...
+    return posts, nil
+}
+```
+
+For client-rendered (React/Next.js) sites, you may need to parse the data from embedded JSON payloads rather than the HTML DOM. See the Archil scraper for an example.
+
+### 3. Register the source
+
+Add an entry to the `Sources` slice in `scraper/scraper.go`:
+
+```go
+var Sources = []FeedSource{
+    // ...existing sources...
+    {
+        Name:    "Example Blog",
+        SiteURL: "https://example.com/blog/",
+        Scrape:  scrapeExample,
+    },
+}
+```
+
+### 4. Add the route and index card
+
+In `srv/server.go`:
+
+1. Add a route in the `Serve` method:
+   ```go
+   mux.HandleFunc("GET /feed/example", s.handleFeed(3)) // index matches Sources slice
+   ```
+
+2. Add a card to `indexHTML`:
+   ```html
+   <div class="feed-card">
+     <div class="feed-name">Example Blog <span class="rss-icon">RSS</span></div>
+     <a class="feed-url" href="/feed/example">/feed/example</a>
+   </div>
+   ```
+
+### 5. Build and deploy
 
 ```bash
-make build
+go build -o rss-feed ./cmd/srv
 sudo systemctl restart srv
 ```
 
-## Authorization
+## Project structure
 
-exe.dev provides authorization headers and login/logout links
-that this template uses.
+```
+cmd/srv/main.go      Entry point — parses flags, starts server
+srv/server.go        HTTP handlers, caching, RSS generation, index page
+scraper/scraper.go   Fetch + parse logic for each blog site
+srv.service          systemd unit file
+```
 
-When proxied through exed, requests will include `X-ExeDev-UserID` and
-`X-ExeDev-Email` if the user is authenticated via exe.dev.
+## Building and running
 
-## Database
+```bash
+# Build
+go build -o rss-feed ./cmd/srv
 
-This template uses sqlite (`db.sqlite3`). SQL queries are managed with sqlc.
+# Run directly
+./rss-feed                    # listens on :8000
+./rss-feed -listen :3000      # custom port
 
-## Code layout
+# Or via systemd (production)
+sudo cp srv.service /etc/systemd/system/srv.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now srv
 
-- `cmd/srv`: main package (binary entrypoint)
-- `srv`: HTTP server logic (handlers)
-- `srv/templates`: Go HTML templates
-- `db`: SQLite open + migrations (001-base.sql)
+# Check status / logs
+systemctl status srv
+journalctl -u srv -f
+```
+
+## Security notes
+
+- **Read-only service** — no database, no user input, no file uploads
+- **Hardcoded scrape targets** — no SSRF risk; the server only fetches from the URLs defined in `Sources`
+- **Response size limit** — upstream responses are capped at 10 MB via `io.LimitReader` to prevent OOM
+- **Static index page** — no user input is interpolated into HTML
+- **Scraped content** is XML-escaped by `gorilla/feeds` before inclusion in RSS output
