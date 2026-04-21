@@ -131,6 +131,30 @@ systemctl status srv
 journalctl -u srv -f
 ```
 
+## Recreating this VM on exe.dev
+
+Create a new VM named `rss-feed`, then give Shelley this prompt:
+
+> Create an RSS feed service in Go that scrapes blog listing pages and serves RSS 2.0 feeds. The blogs to support are:
+>
+> - https://motherduck.com/blog/ → serve at `/feed/motherduck`
+> - https://sprites.dev/blog/ → serve at `/feed/sprites`
+> - https://archil.com/blog/ → serve at `/feed/archil`
+>
+> Requirements:
+> - Use the Go project template (`shelley unpack-template go`)
+> - Scrape each blog's listing page for post title, URL, description, author, and date
+> - Generate RSS 2.0 XML using `gorilla/feeds`
+> - Cache feeds in memory for 15 minutes
+> - Cap upstream response reads at 10 MB with `io.LimitReader`
+> - Serve an index page at `/` listing all available feeds
+> - Run as a systemd service on port 8000
+> - No database needed
+>
+> Note: MotherDuck is server-rendered but Go's HTML parser splits `<a>` tags containing block elements — group fragments by href. Archil is a Next.js client-rendered app — extract data from the RSC JSON payload in `<script>` tags. Sprites is clean server-rendered HTML with `<article>` elements.
+
+After Shelley builds it, run `set-public` to make the feeds accessible to RSS readers without authentication.
+
 ## Security notes
 
 - **Read-only service** — no database, no user input, no file uploads
