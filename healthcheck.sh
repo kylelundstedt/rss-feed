@@ -22,10 +22,13 @@ import sys
 import xml.etree.ElementTree as ET
 try:
     root = ET.parse(sys.argv[1]).getroot()
-    channel = root.find("channel")
-    items = [] if channel is None else channel.findall("item")
-    if root.tag != "rss" or channel is None:
-        raise ValueError("not an RSS document")
+    if root.tag == "rss":
+        channel = root.find("channel")
+        items = [] if channel is None else channel.findall("item")
+    elif root.tag == "{http://www.w3.org/2005/Atom}feed":
+        items = root.findall("{http://www.w3.org/2005/Atom}entry")
+    else:
+        raise ValueError("not an RSS or Atom document")
     if not items:
         raise ValueError("feed contains zero items")
     print(len(items))
