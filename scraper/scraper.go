@@ -2,7 +2,6 @@ package scraper
 
 import (
 	"encoding/json"
-	"encoding/xml"
 	"fmt"
 	"io"
 	"net/http"
@@ -36,11 +35,6 @@ var Sources = []FeedSource{
 		Scrape:  scrapeMotherDuck,
 	},
 	{
-		Name:    "Sprites Blog",
-		SiteURL: "https://sprites.dev/blog/",
-		Scrape:  scrapeSprites,
-	},
-	{
 		Name:    "Archil Blog",
 		SiteURL: "https://archil.com/blog/",
 		Scrape:  scrapeArchil,
@@ -70,11 +64,6 @@ func FetchPosts(src FeedSource) ([]Post, error) {
 	posts, err := src.Scrape(limited)
 	if err != nil {
 		return nil, err
-	}
-	if src.Name == "Sprites Blog" {
-		if err := enrichSpritesPublishedDates(client, posts); err != nil {
-			return nil, err
-		}
 	}
 	if len(posts) == 0 {
 		return nil, fmt.Errorf("scrape %s: no posts found (upstream markup may have changed)", src.SiteURL)
@@ -207,182 +196,6 @@ func extractMotherDuckContent(n *html.Node, cd *mdCardData) {
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
 		extractMotherDuckContent(c, cd)
 	}
-}
-
-// --- Sprites scraper ---
-
-func scrapeSprites(body io.Reader) ([]Post, error) {
-	doc, err := html.Parse(body)
-	if err != nil {
-		return nil, err
-	}
-
-	var posts []Post
-
-	// Find all <article> elements
-	var walk func(*html.Node)
-	walk = func(n *html.Node) {
-		if n.Type == html.ElementNode && n.Data == "article" {
-			post := parseSpritesArticle(n)
-			if post.Title != "" && post.URL != "" {
-				posts = append(posts, post)
-			}
-			return // don't recurse into article
-		}
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			walk(c)
-		}
-	}
-	walk(doc)
-	return posts, nil
-}
-
-func parseSpritesArticle(article *html.Node) Post {
-	p := Post{}
-
-	// The site has used both /blog/... and /sprites-blog/... URLs.
-	var findLink func(*html.Node)
-	findLink = func(n *html.Node) {
-		if n.Type == html.ElementNode && n.Data == "a" {
-			href := getAttr(n, "href")
-			if strings.Contains(href, "/blog/") || strings.Contains(href, "/sprites-blog/") {
-				if strings.HasPrefix(href, "/sprites-blog/") {
-					// These articles moved to Fly.io; the old sprites.dev paths now 404.
-					p.URL = "https://fly.io" + href
-				} else if strings.HasPrefix(href, "/") {
-					p.URL = "https://sprites.dev" + href
-				} else {
-					p.URL = href
-				}
-			}
-		}
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			findLink(c)
-		}
-	}
-	findLink(article)
-
-	// Sprites currently uses h1 cards, but accept other heading levels too.
-	p.Title = findHeadingText(article)
-
-	// Use the first substantive paragraph, skipping the "Read more" CTA.
-	var findDescription func(*html.Node)
-	findDescription = func(n *html.Node) {
-		if p.Description != "" {
-			return
-		}
-		if n.Type == html.ElementNode && n.Data == "p" {
-			text := strings.TrimSpace(textContent(n))
-			if len(text) > 20 && !strings.EqualFold(text, "Read more") {
-				p.Description = text
-				return
-			}
-		}
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			findDescription(c)
-		}
-	}
-	findDescription(article)
-
-	// Some versions include a time element; preserve it when present.
-	var findTime func(*html.Node)
-	findTime = func(n *html.Node) {
-		if n.Type == html.ElementNode && n.Data == "time" {
-			dt := getAttr(n, "datetime")
-			for _, layout := range []string{"2006-01-02", time.RFC3339} {
-				if d, err := time.Parse(layout, dt); err == nil {
-					p.Date = d
-					break
-				}
-			}
-		}
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			findTime(c)
-		}
-	}
-	findTime(article)
-
-	// Author labels currently look like "By Daniel Botha".
-	var findAuthor func(*html.Node)
-	findAuthor = func(n *html.Node) {
-		if p.Author != "" {
-			return
-		}
-		if n.Type == html.ElementNode && n.Data == "span" {
-			text := strings.TrimSpace(textContent(n))
-			if strings.HasPrefix(text, "By ") {
-				p.Author = strings.TrimSpace(strings.TrimPrefix(text, "By "))
-				return
-			}
-		}
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			findAuthor(c)
-		}
-	}
-	findAuthor(article)
-
-	return p
-}
-
-// The Sprites listing omits publication dates, and article pages label their
-// date as "Last updated." Use the site's official Atom feed and its <published>
-// values so RSS pubDate always means original publication date.
-func enrichSpritesPublishedDates(client *http.Client, posts []Post) error {
-	const atomURL = "https://fly.io/sprites-blog/feed.xml"
-	req, err := http.NewRequest("GET", atomURL, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("User-Agent", "RSSFeedBot/1.0")
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("fetch Sprites Atom feed: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("fetch Sprites Atom feed: status %d", resp.StatusCode)
-	}
-
-	var atom struct {
-		Entries []struct {
-			Title     string `xml:"title"`
-			Published string `xml:"published"`
-			Links     []struct {
-				Rel  string `xml:"rel,attr"`
-				Href string `xml:"href,attr"`
-			} `xml:"link"`
-		} `xml:"entry"`
-	}
-	if err := xml.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(&atom); err != nil {
-		return fmt.Errorf("parse Sprites Atom feed: %w", err)
-	}
-
-	publishedByURL := make(map[string]time.Time, len(atom.Entries))
-	publishedByTitle := make(map[string]time.Time, len(atom.Entries))
-	for _, entry := range atom.Entries {
-		published, err := time.Parse(time.RFC3339, entry.Published)
-		if err != nil {
-			return fmt.Errorf("parse Sprites publication date %q: %w", entry.Published, err)
-		}
-		publishedByTitle[entry.Title] = published
-		for _, link := range entry.Links {
-			if link.Rel == "" || link.Rel == "alternate" {
-				publishedByURL[strings.TrimRight(link.Href, "/")] = published
-			}
-		}
-	}
-
-	for i := range posts {
-		published, ok := publishedByURL[strings.TrimRight(posts[i].URL, "/")]
-		if !ok {
-			published, ok = publishedByTitle[posts[i].Title]
-		}
-		if !ok {
-			return fmt.Errorf("Sprites publication date not found for %q", posts[i].Title)
-		}
-		posts[i].Date = published
-	}
-	return nil
 }
 
 // --- Archil scraper ---

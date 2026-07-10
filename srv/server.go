@@ -1,9 +1,7 @@
 package srv
 
 import (
-	"encoding/xml"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -39,8 +37,7 @@ func (s *Server) Serve(addr string) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.handleIndex)
 	mux.HandleFunc("GET /feed/motherduck", s.handleFeed(0))
-	mux.HandleFunc("GET /feed/sprites", s.handleSpritesAtom)
-	mux.HandleFunc("GET /feed/archil", s.handleFeed(2))
+	mux.HandleFunc("GET /feed/archil", s.handleFeed(1))
 	slog.Info("starting server", "addr", addr)
 	return http.ListenAndServe(addr, mux)
 }
@@ -48,53 +45,6 @@ func (s *Server) Serve(addr string) error {
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	fmt.Fprint(w, indexHTML)
-}
-
-func (s *Server) handleSpritesAtom(w http.ResponseWriter, r *http.Request) {
-	const atomURL = "https://fly.io/sprites-blog/feed.xml"
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get(atomURL)
-	if err != nil {
-		slog.Error("Sprites Atom proxy failed", "error", err)
-		http.Error(w, "Failed to fetch feed", http.StatusBadGateway)
-		return
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		slog.Error("Sprites Atom proxy failed", "status", resp.StatusCode)
-		http.Error(w, "Failed to fetch feed", http.StatusBadGateway)
-		return
-	}
-
-	// Validate before proxying so an upstream error page is never served as a feed.
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
-	if err != nil {
-		http.Error(w, "Failed to read feed", http.StatusBadGateway)
-		return
-	}
-	var atom struct {
-		XMLName xml.Name `xml:"feed"`
-		Entries []struct {
-			Published string `xml:"published"`
-		} `xml:"entry"`
-	}
-	if err := xml.Unmarshal(body, &atom); err != nil || atom.XMLName.Local != "feed" || len(atom.Entries) == 0 {
-		slog.Error("Sprites Atom validation failed", "error", err, "entries", len(atom.Entries))
-		http.Error(w, "Invalid upstream feed", http.StatusBadGateway)
-		return
-	}
-	for _, entry := range atom.Entries {
-		if _, err := time.Parse(time.RFC3339, entry.Published); err != nil {
-			slog.Error("Sprites Atom publication date invalid", "date", entry.Published, "error", err)
-			http.Error(w, "Invalid upstream feed dates", http.StatusBadGateway)
-			return
-		}
-	}
-
-	w.Header().Set("Content-Type", "application/atom+xml; charset=utf-8")
-	w.Header().Set("Cache-Control", "public, max-age=900")
-	w.Write(body)
-	slog.Info("feed proxied", "source", "Sprites Blog", "posts", len(atom.Entries))
 }
 
 func (s *Server) handleFeed(srcIdx int) http.HandlerFunc {
@@ -196,11 +146,6 @@ const indexHTML = `<!DOCTYPE html>
   <div class="feed-card">
     <div class="feed-name">MotherDuck Blog <span class="rss-icon">RSS</span></div>
     <a class="feed-url" href="/feed/motherduck">/feed/motherduck</a>
-  </div>
-
-  <div class="feed-card">
-    <div class="feed-name">Sprites Blog <span class="rss-icon">RSS</span></div>
-    <a class="feed-url" href="/feed/sprites">/feed/sprites</a>
   </div>
 
   <div class="feed-card">

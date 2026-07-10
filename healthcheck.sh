@@ -4,7 +4,7 @@ set -u
 
 base_url="${RSS_FEED_URL:-http://127.0.0.1:8000}"
 ping_url="${HEALTHCHECKS_PING_URL:-}"
-feeds=(motherduck sprites archil)
+feeds=(motherduck archil)
 errors=()
 summary=()
 

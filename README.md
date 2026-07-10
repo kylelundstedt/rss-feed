@@ -9,7 +9,6 @@ Running on an [exe.dev](https://exe.dev) VM.
 | Blog | Feed URL | Source |
 |------|----------|--------|
 | MotherDuck Blog | `/feed/motherduck` | https://motherduck.com/blog/ |
-| Sprites Blog | `/feed/sprites` | https://sprites.dev/blog/ |
 | Archil Blog | `/feed/archil` | https://archil.com/blog/ |
 
 Full URLs: `https://rss-feed.exe.xyz:8000/feed/{name}`
@@ -28,7 +27,6 @@ There is no database. Feed content is fetched when a reader asks and the cache i
 Each blog site has different HTML structure, so each needs its own scraper:
 
 - **MotherDuck** — Server-rendered HTML, but `<a>` tags contain block elements (`<div>`, `<h2>`) which Go's `net/html` parser splits into sibling fragments per the HTML spec. The scraper groups fragments by `href` and collects title/description/date from siblings.
-- **Sprites** — Clean server-rendered HTML with `<article>` elements, `<h3>` titles, `<time>` elements, and `<span>` authors. Straightforward DOM traversal.
 - **Archil** — A Next.js client-rendered app. The HTML contains no visible blog content, but the React Server Components (RSC) payload is embedded in `<script>` tags as JSON. The scraper extracts post data by pattern-matching the RSC JSON for `"href":"/post/..."` entries and their nearby `"children"` values.
 
 ## Adding a new feed
@@ -138,7 +136,6 @@ Create a new VM named `rss-feed`, then give Shelley this prompt:
 > Create an RSS feed service in Go that scrapes blog listing pages and serves RSS 2.0 feeds. The blogs to support are:
 >
 > - https://motherduck.com/blog/ → serve at `/feed/motherduck`
-> - https://sprites.dev/blog/ → serve at `/feed/sprites`
 > - https://archil.com/blog/ → serve at `/feed/archil`
 >
 > Requirements:
@@ -151,7 +148,7 @@ Create a new VM named `rss-feed`, then give Shelley this prompt:
 > - Run as a systemd service on port 8000
 > - No database needed
 >
-> Note: MotherDuck is server-rendered but Go's HTML parser splits `<a>` tags containing block elements — group fragments by href. Archil is a Next.js client-rendered app — extract data from the RSC JSON payload in `<script>` tags. Sprites is clean server-rendered HTML with `<article>` elements.
+> Note: MotherDuck is server-rendered but Go's HTML parser splits `<a>` tags containing block elements — group fragments by href. Archil is a Next.js client-rendered app — extract data from the RSC JSON payload in `<script>` tags.
 
 After Shelley builds it, run `set-public` to make the feeds accessible to RSS readers without authentication.
 
