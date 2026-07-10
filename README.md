@@ -21,7 +21,7 @@ Full URLs: `https://rss-feed.exe.xyz:8000/feed/{name}`
 3. A site-specific scraper extracts post titles, URLs, descriptions, authors, and dates from the HTML
 4. The posts are rendered as RSS 2.0 XML using `gorilla/feeds` and cached
 
-There is no database. No background jobs. The server only fetches upstream when a reader asks and the cache is stale.
+There is no database. Feed content is fetched when a reader asks and the cache is stale. A systemd timer requests and validates all feeds every 15 minutes, which both keeps them warm and detects scraper breakage.
 
 ## Scraper strategies
 
@@ -154,6 +154,22 @@ Create a new VM named `rss-feed`, then give Shelley this prompt:
 > Note: MotherDuck is server-rendered but Go's HTML parser splits `<a>` tags containing block elements — group fragments by href. Archil is a Next.js client-rendered app — extract data from the RSC JSON payload in `<script>` tags. Sprites is clean server-rendered HTML with `<article>` elements.
 
 After Shelley builds it, run `set-public` to make the feeds accessible to RSS readers without authentication.
+
+## Monitoring
+
+`rss-feed-healthcheck.timer` runs every 15 minutes. It requests every feed, verifies that the response is valid RSS with at least one item, and reports success or failure to healthchecks.io.
+
+Create a healthchecks.io check with a 15-minute period and roughly 10 minutes of grace, then configure its ping URL:
+
+```bash
+mkdir -p ~/.config/rss-feed
+printf 'HEALTHCHECKS_PING_URL=https://hc-ping.com/<uuid>\n' > ~/.config/rss-feed/healthchecks.env
+chmod 600 ~/.config/rss-feed/healthchecks.env
+sudo systemctl restart rss-feed-healthcheck.timer
+sudo systemctl start rss-feed-healthcheck.service
+```
+
+The checker still validates locally when no ping URL is configured and logs that the external heartbeat was skipped.
 
 ## Security notes
 

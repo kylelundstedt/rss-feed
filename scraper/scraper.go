@@ -1,9 +1,11 @@
 package scraper
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -64,7 +66,20 @@ func FetchPosts(src FeedSource) ([]Post, error) {
 		return nil, fmt.Errorf("fetch %s: status %d", src.SiteURL, resp.StatusCode)
 	}
 	limited := io.LimitReader(resp.Body, maxResponseBytes)
-	return src.Scrape(limited)
+	posts, err := src.Scrape(limited)
+	if err != nil {
+		return nil, err
+	}
+	if len(posts) == 0 {
+		return nil, fmt.Errorf("scrape %s: no posts found (upstream markup may have changed)", src.SiteURL)
+	}
+	sort.SliceStable(posts, func(i, j int) bool {
+		if posts[i].Date.IsZero() != posts[j].Date.IsZero() {
+			return !posts[i].Date.IsZero()
+		}
+		return posts[i].Date.After(posts[j].Date)
+	})
+	return posts, nil
 }
 
 // --- MotherDuck scraper ---
@@ -219,12 +234,12 @@ func scrapeSprites(body io.Reader) ([]Post, error) {
 func parseSpritesArticle(article *html.Node) Post {
 	p := Post{}
 
-	// Find the <a> with href
+	// The site has used both /blog/... and /sprites-blog/... URLs.
 	var findLink func(*html.Node)
 	findLink = func(n *html.Node) {
 		if n.Type == html.ElementNode && n.Data == "a" {
 			href := getAttr(n, "href")
-			if strings.Contains(href, "/blog/") {
+			if strings.Contains(href, "/blog/") || strings.Contains(href, "/sprites-blog/") {
 				if strings.HasPrefix(href, "/") {
 					p.URL = "https://sprites.dev" + href
 				} else {
@@ -238,20 +253,37 @@ func parseSpritesArticle(article *html.Node) Post {
 	}
 	findLink(article)
 
-	// Find h3 for title
-	p.Title = findElementText(article, "h3")
+	// Sprites currently uses h1 cards, but accept other heading levels too.
+	p.Title = findHeadingText(article)
 
-	// Find <p> for description
-	p.Description = findElementText(article, "p")
+	// Use the first substantive paragraph, skipping the "Read more" CTA.
+	var findDescription func(*html.Node)
+	findDescription = func(n *html.Node) {
+		if p.Description != "" {
+			return
+		}
+		if n.Type == html.ElementNode && n.Data == "p" {
+			text := strings.TrimSpace(textContent(n))
+			if len(text) > 20 && !strings.EqualFold(text, "Read more") {
+				p.Description = text
+				return
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			findDescription(c)
+		}
+	}
+	findDescription(article)
 
-	// Find <time> for date
+	// Some versions include a time element; preserve it when present.
 	var findTime func(*html.Node)
 	findTime = func(n *html.Node) {
 		if n.Type == html.ElementNode && n.Data == "time" {
 			dt := getAttr(n, "datetime")
-			if dt != "" {
-				if d, err := time.Parse("2006-01-02", dt); err == nil {
+			for _, layout := range []string{"2006-01-02", time.RFC3339} {
+				if d, err := time.Parse(layout, dt); err == nil {
 					p.Date = d
+					break
 				}
 			}
 		}
@@ -261,13 +293,17 @@ func parseSpritesArticle(article *html.Node) Post {
 	}
 	findTime(article)
 
-	// Find author - first <span> in the date container
+	// Author labels currently look like "By Daniel Botha".
 	var findAuthor func(*html.Node)
 	findAuthor = func(n *html.Node) {
+		if p.Author != "" {
+			return
+		}
 		if n.Type == html.ElementNode && n.Data == "span" {
-			text := textContent(n)
-			if text != "" && text != "•" && p.Author == "" {
-				p.Author = text
+			text := strings.TrimSpace(textContent(n))
+			if strings.HasPrefix(text, "By ") {
+				p.Author = strings.TrimSpace(strings.TrimPrefix(text, "By "))
+				return
 			}
 		}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
@@ -297,7 +333,39 @@ func scrapeArchil(body io.Reader) ([]Post, error) {
 	var posts []Post
 	seen := map[string]bool{}
 
-	// Find all /post/ hrefs and extract surrounding context
+	// Current Archil pages include an explicit posts array in the RSC payload.
+	// Parse it first; the featured post is represented separately below.
+	if idx := strings.Index(src, `"posts":[`); idx != -1 {
+		start := idx + len(`"posts":`)
+		if rawArray, ok := extractJSONArray(src[start:]); ok {
+			var entries []struct {
+				Slug    string `json:"slug"`
+				Title   string `json:"title"`
+				Date    string `json:"date"`
+				Author  string `json:"author"`
+				Excerpt string `json:"excerpt"`
+			}
+			if err := json.Unmarshal([]byte(rawArray), &entries); err == nil {
+				for _, entry := range entries {
+					if entry.Slug == "" || entry.Title == "" {
+						continue
+					}
+					href := "/post/" + entry.Slug
+					post := Post{
+						Title:       entry.Title,
+						URL:         "https://archil.com" + href,
+						Description: entry.Excerpt,
+						Author:      entry.Author,
+					}
+					post.Date, _ = time.Parse("2006-01-02", entry.Date)
+					posts = append(posts, post)
+					seen[href] = true
+				}
+			}
+		}
+	}
+
+	// Find all /post/ hrefs and extract surrounding context (including featured post).
 	const marker = `"href":"/post/`
 	searchSrc := src
 	for {
@@ -326,7 +394,7 @@ func scrapeArchil(body io.Reader) ([]Post, error) {
 		if chunkStart > 200 {
 			chunkStart = absIdx - 200
 		}
-		chunkEnd := absIdx + 2000
+		chunkEnd := absIdx + 6000
 		if chunkEnd > len(src) {
 			chunkEnd = len(src)
 		}
@@ -368,6 +436,42 @@ func scrapeArchil(body io.Reader) ([]Post, error) {
 	}
 
 	return posts, nil
+}
+
+// extractJSONArray returns the first complete JSON array at the start of s.
+func extractJSONArray(s string) (string, bool) {
+	start := strings.IndexByte(s, '[')
+	if start == -1 {
+		return "", false
+	}
+	depth := 0
+	inString := false
+	escaped := false
+	for i := start; i < len(s); i++ {
+		c := s[i]
+		if inString {
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inString = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inString = true
+		case '[':
+			depth++
+		case ']':
+			depth--
+			if depth == 0 {
+				return s[start : i+1], true
+			}
+		}
+	}
+	return "", false
 }
 
 // extractRSCChildText finds the "children" string value after a tag marker in RSC JSON.
@@ -461,7 +565,7 @@ func findHeadingText(n *html.Node) string {
 		if result != "" {
 			return
 		}
-		if n.Type == html.ElementNode && (n.Data == "h2" || n.Data == "h3" || n.Data == "h4") {
+		if n.Type == html.ElementNode && (n.Data == "h1" || n.Data == "h2" || n.Data == "h3" || n.Data == "h4") {
 			result = textContent(n)
 			return
 		}

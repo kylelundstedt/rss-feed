@@ -1,0 +1,12 @@
+[Unit]
+Description=Validate RSS feeds and ping healthchecks.io
+After=network-online.target srv.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=exedev
+Group=exedev
+WorkingDirectory=/home/exedev/rss-feed
+EnvironmentFile=-/home/exedev/.config/rss-feed/healthchecks.env
+ExecStart=/home/exedev/rss-feed/healthcheck.sh

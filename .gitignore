@@ -1,2 +1,4 @@
 rss-feed
 db.sqlite3
+
+healthchecks.env
