@@ -2,6 +2,7 @@ package scraper
 
 import (
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"net/http"
@@ -71,7 +72,7 @@ func FetchPosts(src FeedSource) ([]Post, error) {
 		return nil, err
 	}
 	if src.Name == "Sprites Blog" {
-		if err := enrichSpritesPosts(client, posts); err != nil {
+		if err := enrichSpritesPublishedDates(client, posts); err != nil {
 			return nil, err
 		}
 	}
@@ -323,58 +324,65 @@ func parseSpritesArticle(article *html.Node) Post {
 	return p
 }
 
-// The Sprites listing omits publication dates. Fetch each article from its
-// canonical Fly.io URL and read the <time datetime="..."> value.
-func enrichSpritesPosts(client *http.Client, posts []Post) error {
-	for i := range posts {
-		req, err := http.NewRequest("GET", posts[i].URL, nil)
-		if err != nil {
-			return err
-		}
-		req.Header.Set("User-Agent", "RSSFeedBot/1.0")
-		resp, err := client.Do(req)
-		if err != nil {
-			return fmt.Errorf("fetch Sprites article %s: %w", posts[i].URL, err)
-		}
-		if resp.StatusCode != http.StatusOK {
-			resp.Body.Close()
-			return fmt.Errorf("fetch Sprites article %s: status %d", posts[i].URL, resp.StatusCode)
-		}
-		doc, err := html.Parse(io.LimitReader(resp.Body, maxResponseBytes))
-		resp.Body.Close()
-		if err != nil {
-			return fmt.Errorf("parse Sprites article %s: %w", posts[i].URL, err)
-		}
-		posts[i].Date = findHTMLTime(doc)
-		if posts[i].Date.IsZero() {
-			return fmt.Errorf("parse Sprites article %s: publication date not found", posts[i].URL)
-		}
+// The Sprites listing omits publication dates, and article pages label their
+// date as "Last updated." Use the site's official Atom feed and its <published>
+// values so RSS pubDate always means original publication date.
+func enrichSpritesPublishedDates(client *http.Client, posts []Post) error {
+	const atomURL = "https://fly.io/sprites-blog/feed.xml"
+	req, err := http.NewRequest("GET", atomURL, nil)
+	if err != nil {
+		return err
 	}
-	return nil
-}
+	req.Header.Set("User-Agent", "RSSFeedBot/1.0")
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("fetch Sprites Atom feed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("fetch Sprites Atom feed: status %d", resp.StatusCode)
+	}
 
-func findHTMLTime(root *html.Node) time.Time {
-	var result time.Time
-	var walk func(*html.Node)
-	walk = func(n *html.Node) {
-		if !result.IsZero() {
-			return
+	var atom struct {
+		Entries []struct {
+			Title     string `xml:"title"`
+			Published string `xml:"published"`
+			Links     []struct {
+				Rel  string `xml:"rel,attr"`
+				Href string `xml:"href,attr"`
+			} `xml:"link"`
+		} `xml:"entry"`
+	}
+	if err := xml.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(&atom); err != nil {
+		return fmt.Errorf("parse Sprites Atom feed: %w", err)
+	}
+
+	publishedByURL := make(map[string]time.Time, len(atom.Entries))
+	publishedByTitle := make(map[string]time.Time, len(atom.Entries))
+	for _, entry := range atom.Entries {
+		published, err := time.Parse(time.RFC3339, entry.Published)
+		if err != nil {
+			return fmt.Errorf("parse Sprites publication date %q: %w", entry.Published, err)
 		}
-		if n.Type == html.ElementNode && n.Data == "time" {
-			value := getAttr(n, "datetime")
-			for _, layout := range []string{"2006-01-02", time.RFC3339} {
-				if parsed, err := time.Parse(layout, value); err == nil {
-					result = parsed
-					return
-				}
+		publishedByTitle[entry.Title] = published
+		for _, link := range entry.Links {
+			if link.Rel == "" || link.Rel == "alternate" {
+				publishedByURL[strings.TrimRight(link.Href, "/")] = published
 			}
 		}
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			walk(c)
-		}
 	}
-	walk(root)
-	return result
+
+	for i := range posts {
+		published, ok := publishedByURL[strings.TrimRight(posts[i].URL, "/")]
+		if !ok {
+			published, ok = publishedByTitle[posts[i].Title]
+		}
+		if !ok {
+			return fmt.Errorf("Sprites publication date not found for %q", posts[i].Title)
+		}
+		posts[i].Date = published
+	}
+	return nil
 }
 
 // --- Archil scraper ---
