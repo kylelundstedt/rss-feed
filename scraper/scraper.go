@@ -70,6 +70,11 @@ func FetchPosts(src FeedSource) ([]Post, error) {
 	if err != nil {
 		return nil, err
 	}
+	if src.Name == "Sprites Blog" {
+		if err := enrichSpritesPosts(client, posts); err != nil {
+			return nil, err
+		}
+	}
 	if len(posts) == 0 {
 		return nil, fmt.Errorf("scrape %s: no posts found (upstream markup may have changed)", src.SiteURL)
 	}
@@ -240,7 +245,10 @@ func parseSpritesArticle(article *html.Node) Post {
 		if n.Type == html.ElementNode && n.Data == "a" {
 			href := getAttr(n, "href")
 			if strings.Contains(href, "/blog/") || strings.Contains(href, "/sprites-blog/") {
-				if strings.HasPrefix(href, "/") {
+				if strings.HasPrefix(href, "/sprites-blog/") {
+					// These articles moved to Fly.io; the old sprites.dev paths now 404.
+					p.URL = "https://fly.io" + href
+				} else if strings.HasPrefix(href, "/") {
 					p.URL = "https://sprites.dev" + href
 				} else {
 					p.URL = href
@@ -313,6 +321,60 @@ func parseSpritesArticle(article *html.Node) Post {
 	findAuthor(article)
 
 	return p
+}
+
+// The Sprites listing omits publication dates. Fetch each article from its
+// canonical Fly.io URL and read the <time datetime="..."> value.
+func enrichSpritesPosts(client *http.Client, posts []Post) error {
+	for i := range posts {
+		req, err := http.NewRequest("GET", posts[i].URL, nil)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("User-Agent", "RSSFeedBot/1.0")
+		resp, err := client.Do(req)
+		if err != nil {
+			return fmt.Errorf("fetch Sprites article %s: %w", posts[i].URL, err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			return fmt.Errorf("fetch Sprites article %s: status %d", posts[i].URL, resp.StatusCode)
+		}
+		doc, err := html.Parse(io.LimitReader(resp.Body, maxResponseBytes))
+		resp.Body.Close()
+		if err != nil {
+			return fmt.Errorf("parse Sprites article %s: %w", posts[i].URL, err)
+		}
+		posts[i].Date = findHTMLTime(doc)
+		if posts[i].Date.IsZero() {
+			return fmt.Errorf("parse Sprites article %s: publication date not found", posts[i].URL)
+		}
+	}
+	return nil
+}
+
+func findHTMLTime(root *html.Node) time.Time {
+	var result time.Time
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if !result.IsZero() {
+			return
+		}
+		if n.Type == html.ElementNode && n.Data == "time" {
+			value := getAttr(n, "datetime")
+			for _, layout := range []string{"2006-01-02", time.RFC3339} {
+				if parsed, err := time.Parse(layout, value); err == nil {
+					result = parsed
+					return
+				}
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(root)
+	return result
 }
 
 // --- Archil scraper ---
