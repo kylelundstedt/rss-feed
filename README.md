@@ -175,3 +175,33 @@ The checker still validates locally when no ping URL is configured and logs that
 - **Response size limit** — upstream responses are capped at 10 MB via `io.LimitReader` to prevent OOM
 - **Static index page** — no user input is interpolated into HTML
 - **Scraped content** is XML-escaped by `gorilla/feeds` before inclusion in RSS output
+
+## Deployment
+
+Runs on an exe.dev VM built from the minimal
+[`kylelundstedt/exeslim`](https://github.com/kylelundstedt/exeslim) image — no
+Go toolchain, no git, no Python on the box. The binary is cross-compiled on the
+build host and shipped as an artifact:
+
+```bash
+./deploy.sh rss-feed.exe.xyz
+```
+
+The base image is fixed at VM create, so upgrading the image means recreating
+the VM:
+
+```bash
+ssh exe.dev rm rss-feed
+ssh exe.dev new --name=rss-feed --image=ghcr.io/kylelundstedt/exeslim:<build-id> --disk=20GB
+./deploy.sh rss-feed.exe.xyz
+ssh exe.dev share set-public rss-feed        # proxy defaults to private
+```
+
+Pin the immutable `<date>.<run>.<attempt>` build ID — exe.dev caches mutable
+tags and a VM created just after a push can be served the previous `:latest`.
+A recreated VM presents a new SSH host key; `deploy.sh` uses
+`StrictHostKeyChecking=accept-new`.
+
+`HEALTHCHECKS_PING_URL` lives in `~/.config/rss-feed/healthchecks.env` (mode
+0600, never committed) and is shipped by `deploy.sh` from the same path on the
+build host.
