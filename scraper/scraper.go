@@ -209,6 +209,11 @@ func scrapeArchil(body io.Reader) ([]Post, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Since late October 2026 the blog index is server-rendered HTML: each post
+	// is an <a href="/post/..."> card. Prefer that; fall back to the RSC payload.
+	if posts, err := scrapeArchilHTML(raw); err == nil && len(posts) > 0 {
+		return posts, nil
+	}
 	// The RSC payload is inside JS strings with escaped quotes.
 	// Unescape \" to " so our string matching works uniformly.
 	src := strings.ReplaceAll(string(raw), `\"`, `"`)
@@ -319,6 +324,73 @@ func scrapeArchil(body io.Reader) ([]Post, error) {
 	}
 
 	return posts, nil
+}
+
+// scrapeArchilHTML parses the server-rendered blog index. Each card is
+//
+//	<a href="/post/<slug>">
+//	  <span>Category</span><h3>Title</h3><p>Excerpt</p>
+//	  <p>Author<span>·</span><time datetime="YYYY-MM-DD">...</time></p>
+//	</a>
+func scrapeArchilHTML(raw []byte) ([]Post, error) {
+	doc, err := html.Parse(strings.NewReader(string(raw)))
+	if err != nil {
+		return nil, err
+	}
+	var posts []Post
+	seen := map[string]bool{}
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode && n.Data == "a" {
+			href := getAttr(n, "href")
+			if strings.HasPrefix(href, "/post/") && !seen[href] {
+				seen[href] = true
+				post := Post{URL: "https://archil.com" + href, Title: findHeadingText(n)}
+				var eachP func(*html.Node)
+				eachP = func(c *html.Node) {
+					if c.Type == html.ElementNode && c.Data == "p" {
+						if t := findElement(c, "time"); t != nil {
+							post.Date, _ = time.Parse("2006-01-02", getAttr(t, "datetime"))
+							author := textContent(c)
+							if i := strings.Index(author, "·"); i != -1 {
+								author = author[:i]
+							}
+							post.Author = strings.TrimSpace(author)
+						} else if post.Description == "" {
+							post.Description = textContent(c)
+						}
+						return
+					}
+					for k := c.FirstChild; k != nil; k = k.NextSibling {
+						eachP(k)
+					}
+				}
+				eachP(n)
+				if post.Title != "" {
+					posts = append(posts, post)
+				}
+				return
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(doc)
+	return posts, nil
+}
+
+// findElement returns the first descendant element named tag, or nil.
+func findElement(n *html.Node, tag string) *html.Node {
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.ElementNode && c.Data == tag {
+			return c
+		}
+		if found := findElement(c, tag); found != nil {
+			return found
+		}
+	}
+	return nil
 }
 
 // extractJSONArray returns the first complete JSON array at the start of s.
