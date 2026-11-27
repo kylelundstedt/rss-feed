@@ -30,11 +30,6 @@ type FeedSource struct {
 
 var Sources = []FeedSource{
 	{
-		Name:    "MotherDuck Blog",
-		SiteURL: "https://motherduck.com/blog/",
-		Scrape:  scrapeMotherDuck,
-	},
-	{
 		Name:    "Archil Blog",
 		SiteURL: "https://archil.com/blog/",
 		Scrape:  scrapeArchil,
@@ -75,127 +70,6 @@ func FetchPosts(src FeedSource) ([]Post, error) {
 		return posts[i].Date.After(posts[j].Date)
 	})
 	return posts, nil
-}
-
-// --- MotherDuck scraper ---
-// Note: Go's html parser splits <a> tags that contain block elements (like <div>)
-// into multiple fragments. The card-text-wrapper div and its contents (h2, p)
-// become siblings of the <a> fragments rather than children. We handle this by
-// collecting all <a class="card-container"> fragments grouped by href, then
-// also scanning their sibling elements for title/description/date content.
-
-func scrapeMotherDuck(body io.Reader) ([]Post, error) {
-	doc, err := html.Parse(body)
-	if err != nil {
-		return nil, err
-	}
-
-	cards := map[string]*mdCardData{}
-	var order []string
-
-	var walk func(*html.Node)
-	walk = func(n *html.Node) {
-		if n.Type == html.ElementNode && n.Data == "a" {
-			href := getAttr(n, "href")
-			class := getAttr(n, "class")
-			if strings.Contains(class, "card-container") && strings.Contains(href, "/blog/") && href != "/blog/" {
-				// Normalize href
-				cleanHref := href
-				if idx := strings.Index(cleanHref, "?"); idx != -1 {
-					cleanHref = cleanHref[:idx]
-				}
-
-				cd, exists := cards[cleanHref]
-				if !exists {
-					cd = &mdCardData{href: cleanHref}
-					cards[cleanHref] = cd
-					order = append(order, cleanHref)
-				}
-
-				// Search inside this <a> fragment
-				extractMotherDuckContent(n, cd)
-
-				// Search siblings until the next card-container <a>
-				for s := n.NextSibling; s != nil; s = s.NextSibling {
-					if s.Type == html.ElementNode {
-						if s.Data == "a" && strings.Contains(getAttr(s, "class"), "card-container") {
-							break
-						}
-						extractMotherDuckContent(s, cd)
-					}
-				}
-				return // don't recurse into card children (we already handled them)
-			}
-		}
-		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			walk(c)
-		}
-	}
-	walk(doc)
-
-	var posts []Post
-	for _, href := range order {
-		cd := cards[href]
-		if cd.title == "" {
-			continue
-		}
-		url := href
-		if strings.HasPrefix(url, "/") {
-			url = "https://motherduck.com" + url
-		}
-		posts = append(posts, Post{
-			Title:       cd.title,
-			URL:         url,
-			Description: cd.description,
-			Author:      cd.author,
-			Date:        cd.date,
-		})
-	}
-	return posts, nil
-}
-
-type mdCardData struct {
-	href        string
-	title       string
-	description string
-	author      string
-	date        time.Time
-}
-
-func extractMotherDuckContent(n *html.Node, cd *mdCardData) {
-	// Check if this node is a heading
-	if n.Type == html.ElementNode && (n.Data == "h2" || n.Data == "h3" || n.Data == "h4") {
-		if cd.title == "" {
-			cd.title = textContent(n)
-		}
-		return
-	}
-
-	// Check if this node is a <p>
-	if n.Type == html.ElementNode && n.Data == "p" {
-		t := textContent(n)
-		if t != "" {
-			// Date pattern: YYYY/MM/DD - Author
-			if len(t) >= 10 && t[4] == '/' && t[7] == '/' {
-				parts := strings.SplitN(t, " - ", 2)
-				if len(parts) == 2 {
-					cd.author = strings.TrimSpace(parts[1])
-				}
-				dateStr := strings.TrimSpace(parts[0])
-				if d, err := time.Parse("2006/01/02", dateStr); err == nil {
-					cd.date = d
-				}
-			} else if cd.description == "" && len(t) > 20 {
-				cd.description = t
-			}
-		}
-		return
-	}
-
-	// Recurse into children
-	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		extractMotherDuckContent(c, cd)
-	}
 }
 
 // --- Archil scraper ---

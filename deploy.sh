@@ -78,7 +78,7 @@ echo "==> verifying"
 ssh -o ConnectTimeout=45 "$TARGET" '
     systemctl is-active --quiet srv.service || { echo "srv.service not active"; exit 1; }
     systemctl is-active --quiet rss-feed-healthcheck.timer || { echo "timer not active"; exit 1; }
-    for f in motherduck archil; do
+    for f in archil; do
         code=$(curl -sS --max-time 45 -o /tmp/f.xml -w "%{http_code}" "http://127.0.0.1:8000/feed/$f")
         n=$(grep -oE "<item[ >]|<entry[ >]" /tmp/f.xml | wc -l | tr -d " ")
         [ "$code" = "200" ] && [ "$n" -gt 0 ] || { echo "  $f: HTTP $code, $n items"; exit 1; }

@@ -36,8 +36,7 @@ func New(hostname string) *Server {
 func (s *Server) Serve(addr string) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.handleIndex)
-	mux.HandleFunc("GET /feed/motherduck", s.handleFeed(0))
-	mux.HandleFunc("GET /feed/archil", s.handleFeed(1))
+	mux.HandleFunc("GET /feed/archil", s.handleFeed(0))
 	slog.Info("starting server", "addr", addr)
 	return http.ListenAndServe(addr, mux)
 }
@@ -142,11 +141,6 @@ const indexHTML = `<!DOCTYPE html>
 <div class="container">
   <h1><span>📡</span> RSS Feed Service</h1>
   <p class="subtitle">Auto-generated RSS feeds from blog pages</p>
-
-  <div class="feed-card">
-    <div class="feed-name">MotherDuck Blog <span class="rss-icon">RSS</span></div>
-    <a class="feed-url" href="/feed/motherduck">/feed/motherduck</a>
-  </div>
 
   <div class="feed-card">
     <div class="feed-name">Archil Blog <span class="rss-icon">RSS</span></div>
